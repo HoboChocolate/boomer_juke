@@ -1,20 +1,22 @@
-BIG JUKEBOX - a simple music player with very large text
-=========================================================
+BOOMERJUKE - a 1950s jukebox music player with very large text
+==============================================================
 
 HOW TO INSTALL (one time, about 2 minutes)
-1. Save big-jukebox.zip in your Downloads folder.
-2. Open the Downloads folder, right-click big-jukebox.zip and choose
-   "Extract Here". A folder called big-jukebox appears.
+1. Save boomerjuke.zip in your Downloads folder.
+2. Open the Downloads folder, right-click boomerjuke.zip and choose
+   "Extract Here". A folder called boomerjuke appears.
 3. Open that folder. Right-click on an empty spot and choose
    "Open in Terminal".
 4. Type this and press Enter:
        bash install.sh
    Type your password if it asks (nothing shows while you type, that is normal).
 5. When it says "Done!", close the Terminal.
+If you had the older "Big Jukebox" installed, this replaces it and keeps
+your settings.
 
 HOW TO OPEN IT
-Click the Menu, go to Sound & Video, and click Big Jukebox.
-There is also a Big Jukebox icon on the desktop.
+Click the Menu, go to Sound & Video, and click BoomerJuke.
+There is also a BoomerJuke icon on the desktop.
 (If the desktop icon asks whether to trust it, choose "Trust and Launch".)
 
 HOW TO USE IT
@@ -26,10 +28,18 @@ HOW TO USE IT
 - "Sort by" puts the songs in order by Title, Artist, Album or Year.
 - Type in the Search box to find a song, artist or album.
 - The space bar also pauses and plays.
+- "Stop" stops the song. "Play" then starts it again from the beginning.
 - "Smaller" / "Bigger" at the bottom change the text size.
-- "Light colours" / "Dark colours" switch between a white and a black screen.
-  These choices are remembered.
+- "Colours..." picks Cherry Red, Sunny Yellow, Sky Blue or Chrome Silver,
+  Dark or Light, and whether the neon lights move.
+- "Crossfade" blends the end of one song into the next. Click it to choose
+  Off, 3, 6 or 10 seconds.
+- "Mini player" (top right), or the window's minimise button, shrinks
+  BoomerJuke to a small bar with big Play, Stop and volume buttons that stays
+  in front of other windows. "Full size" brings the big player back.
+- Everything is remembered when you close it, including the song you were
+  on, so pressing Play carries on where you left off.
 
 TO REMOVE IT
-Open the big-jukebox folder in a Terminal and type:  bash uninstall.sh
+Open the boomerjuke folder in a Terminal and type:  bash uninstall.sh
 Your music files are never changed or deleted.
