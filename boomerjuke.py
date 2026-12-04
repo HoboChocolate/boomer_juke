@@ -18,7 +18,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gst', '1.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gdk, GLib, Gst, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gst, Gtk, Pango  # noqa: E402
 
 try:
     import mutagen
@@ -26,7 +26,7 @@ except ImportError:  # still works without it, using file and folder names
     mutagen = None
 
 APP_NAME = 'BoomerJuke'
-VERSION = '2.0'
+VERSION = '2.1'
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), 'boomerjuke')
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), 'boomerjuke')
 SETTINGS_FILE = os.path.join(CONFIG_DIR, 'settings.json')
@@ -545,7 +545,7 @@ class NeonFrame(Gtk.Box):
 
     def animate(self, on):
         if on and self.timer is None:
-            self.timer = GLib.timeout_add(70, self.tick)
+            self.timer = GLib.timeout_add(90, self.tick)
         elif not on and self.timer is not None:
             GLib.source_remove(self.timer)
             self.timer = None
@@ -694,6 +694,8 @@ class Jukebox(Gtk.Window):
         self.dragging = False
         self.restored = False
         self.icons = []          # (image, scale) so icons follow text size
+        self.session_active = True
+        self.iconified = False
 
         self.player = Player(self.on_song_finished, self.on_play_error)
         self.player.set_volume(self.settings['volume'])
@@ -714,6 +716,7 @@ class Jukebox(Gtk.Window):
         self.connect('window-state-event', self.on_window_state)
         GLib.timeout_add(200, self.tick)
         GLib.timeout_add_seconds(30, self.autosave)
+        self.watch_login_session()
 
         self.load_cached_library()
         self.start_scan()
@@ -1036,7 +1039,7 @@ class Jukebox(Gtk.Window):
                                if self.settings['crossfade'] else 'Off'))
         self.frame.set_rail(14 if self.settings['mini']
                             else max(16, int(size * 0.9)))
-        self.frame.animate(self.settings['neon'])
+        self.update_animation()
 
     # ------------------------------------------------------------ library
     def load_cached_library(self):
@@ -1447,8 +1450,56 @@ class Jukebox(Gtk.Window):
         if self.settings['maximized']:
             self.maximize()
 
+    def update_animation(self):
+        # The neon lights only move while someone can see them: not when
+        # the window is minimised or another person's login is on screen.
+        self.frame.animate(self.settings['neon'] and self.session_active
+                           and not self.iconified)
+
+    def watch_login_session(self):
+        """Notice when someone switches to another user's login, so
+        BoomerJuke can pause and go quiet until this login comes back."""
+        try:
+            self.login = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SYSTEM, Gio.DBusProxyFlags.NONE, None,
+                'org.freedesktop.login1', '/org/freedesktop/login1/session/auto',
+                'org.freedesktop.login1.Session', None)
+        except GLib.Error as e:
+            print('Cannot watch login session:', e.message, file=sys.stderr)
+            self.login = None
+            return
+        GLib.timeout_add_seconds(3, self.check_session)
+
+    def check_session(self):
+        try:
+            v = self.login.call_sync(
+                'org.freedesktop.DBus.Properties.Get',
+                GLib.Variant('(ss)', ('org.freedesktop.login1.Session',
+                                      'Active')),
+                Gio.DBusCallFlags.NONE, 1000, None)
+            active = bool(v.unpack()[0])
+        except GLib.Error:
+            return True
+        if active != self.session_active:
+            self.set_session_active(active)
+        return True
+
+    def set_session_active(self, active):
+        self.session_active = active
+        if not active:
+            if self.player.playing:
+                self.player.pause()
+                self.update_play_button()
+            self.save_settings()
+            self.set_status('Paused while someone else is using the computer')
+        else:
+            self.set_status('%d songs' % len(self.songs))
+        self.update_animation()
+
     def on_window_state(self, widget, event):
         iconified = Gdk.WindowState.ICONIFIED
+        self.iconified = bool(event.new_window_state & iconified)
+        self.update_animation()
         if (event.changed_mask & iconified and
                 event.new_window_state & iconified and
                 not self.settings['mini']):
