@@ -18,7 +18,9 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gst', '1.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gdk, Gio, GLib, Gst, Gtk, Pango  # noqa: E402
+gi.require_version('PangoCairo', '1.0')
+from gi.repository import (Gdk, Gio, GLib, Gst, Gtk, Pango,  # noqa: E402
+                           PangoCairo)
 
 try:
     import mutagen
@@ -26,7 +28,7 @@ except ImportError:  # still works without it, using file and folder names
     mutagen = None
 
 APP_NAME = 'BoomerJuke'
-VERSION = '2.1'
+VERSION = '3.0'
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), 'boomerjuke')
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), 'boomerjuke')
 SETTINGS_FILE = os.path.join(CONFIG_DIR, 'settings.json')
@@ -194,6 +196,15 @@ def make_css(size, p):
     button:checked label, button.accent label,
     button:checked image, button.accent image {{ color: {p['on_accent']}; }}
     button.control {{ padding: 8px 24px; }}
+    button.danger {{
+        background-image: linear-gradient(to bottom, #ff6b6b, #b3141f);
+        background-color: #b3141f; border-color: {p['chrome_b']};
+    }}
+    button.danger label, button.danger image {{ color: #ffffff; }}
+    paned > separator {{
+        min-width: 12px; background-color: {p['edge']};
+        background-image: none; border-radius: 6px; margin: 0 6px;
+    }}
     entry {{
         background-image: none; background-color: {p['btn_top']};
         color: {p['fg']}; border: 3px solid {p['edge']};
@@ -559,6 +570,9 @@ class NeonFrame(Gtk.Box):
         self.queue_draw_area(0, a.height - m, a.width, m)
         self.queue_draw_area(0, 0, m, a.height)
         self.queue_draw_area(a.width - m, 0, m, a.height)
+        logo = getattr(self.app, 'logo', None)
+        if logo is not None and logo.get_mapped():
+            logo.queue_draw()
         return True
 
     def colour(self):
@@ -674,6 +688,139 @@ class NeonFrame(Gtk.Box):
         return False  # let the children draw on top
 
 
+
+# -------------------------------------------------------------------- logo
+
+LOGO_FONT = 'Lobster Two, Leckerli One, DejaVu Serif'
+
+
+class LogoArea(Gtk.DrawingArea):
+    """The BoomerJuke sign: 1950s script lettering on a chrome-edged
+    boomerang, with twinkling starbursts and a glow that follows the
+    neon rail's colour."""
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.connect('draw', self.on_draw)
+
+    def set_text_size(self, size_pt):
+        px = size_pt * 1.33
+        self.set_size_request(int(px * 7.2), int(px * 4.4))
+
+    @staticmethod
+    def rgb(hex_colour):
+        c = Gdk.RGBA()
+        c.parse(hex_colour)
+        return c.red, c.green, c.blue
+
+    def star(self, cr, x, y, r, phase):
+        # Four-pointed "atomic age" sparkle that slowly twinkles.
+        r *= 0.75 + 0.25 * math.sin(phase)
+        cr.save()
+        cr.translate(x, y)
+        for k in range(8):
+            a = -math.pi / 2 + k * math.pi / 4
+            rr = r if k % 2 == 0 else r * 0.2
+            cr.line_to(rr * math.cos(a), rr * math.sin(a))
+        cr.close_path()
+        cr.set_source_rgba(1, 1, 1, 0.95)
+        cr.fill_preserve()
+        cr.set_source_rgba(0.1, 0.1, 0.1, 0.6)
+        cr.set_line_width(1)
+        cr.stroke()
+        cr.arc(0, 0, r * 0.18, 0, 2 * math.pi)
+        cr.set_source_rgba(1, 0.95, 0.6, 1)
+        cr.fill()
+        cr.restore()
+
+    def text_layout(self, cr, text, px):
+        layout = PangoCairo.create_layout(cr)
+        desc = Pango.FontDescription.from_string(LOGO_FONT + ' Bold Italic')
+        desc.set_absolute_size(px * Pango.SCALE)
+        layout.set_font_description(desc)
+        layout.set_text(text, -1)
+        return layout
+
+    def sign_word(self, cr, text, x, y, px, glow):
+        layout = self.text_layout(cr, text, px)
+        # neon glow
+        cr.move_to(x, y)
+        PangoCairo.layout_path(cr, layout)
+        cr.set_line_join(1)  # round
+        for width, alpha in ((px * 0.34, 0.18), (px * 0.20, 0.35)):
+            cr.set_source_rgba(glow[0], glow[1], glow[2], alpha)
+            cr.set_line_width(width)
+            cr.stroke_preserve()
+        cr.new_path()
+        # drop shadow
+        cr.move_to(x + px * 0.06, y + px * 0.07)
+        PangoCairo.layout_path(cr, layout)
+        cr.set_source_rgba(0, 0, 0, 0.65)
+        cr.fill()
+        # dark outline, then cream-to-white lettering
+        cr.move_to(x, y)
+        PangoCairo.layout_path(cr, layout)
+        cr.set_source_rgb(0.08, 0.05, 0.08)
+        cr.set_line_width(px * 0.10)
+        cr.stroke_preserve()
+        ink, _logical = layout.get_pixel_extents()
+        grad = cairo.LinearGradient(0, y + ink.y, 0, y + ink.y + ink.height)
+        grad.add_color_stop_rgb(0, 1, 1, 1)
+        grad.add_color_stop_rgb(0.55, 1, 0.96, 0.82)
+        grad.add_color_stop_rgb(1, 1, 0.85, 0.45)
+        cr.set_source(grad)
+        cr.fill()
+        return layout
+
+    def on_draw(self, widget, cr):
+        w = self.get_allocated_width()
+        h = self.get_allocated_height()
+        p = self.app.pal
+        acc = self.rgb(p['accent'])
+        ca = self.rgb(p['chrome_a'])
+        cb = self.rgb(p['chrome_b'])
+        frame = self.app.frame
+        glow = frame.colour() if self.app.settings['neon'] else acc
+        t = time.monotonic() - frame.t0 if self.app.settings['neon'] else 0
+
+        # The boomerang swoosh behind the words
+        cr.move_to(w * 0.02, h * 0.74)
+        cr.curve_to(w * 0.30, h * 1.02, w * 0.72, h * 0.98, w * 0.98, h * 0.50)
+        cr.curve_to(w * 0.70, h * 0.80, w * 0.32, h * 0.86, w * 0.06, h * 0.62)
+        cr.close_path()
+        grad = cairo.LinearGradient(0, h * 0.5, 0, h)
+        grad.add_color_stop_rgb(0, min(1, acc[0] + .25), min(1, acc[1] + .25),
+                                min(1, acc[2] + .25))
+        grad.add_color_stop_rgb(1, acc[0] * .7, acc[1] * .7, acc[2] * .7)
+        cr.set_source(grad)
+        cr.fill_preserve()
+        chrome = cairo.LinearGradient(0, h * 0.5, 0, h)
+        chrome.add_color_stop_rgb(0, *ca)
+        chrome.add_color_stop_rgb(0.5, *cb)
+        chrome.add_color_stop_rgb(1, *ca)
+        cr.set_source(chrome)
+        cr.set_line_width(max(2, h * 0.03))
+        cr.stroke()
+
+        # Words, sized to fit
+        big = h * 0.44
+        top = self.text_layout(cr, 'Boomer', big)
+        _ink, logical = top.get_pixel_extents()
+        scale = min(1.0, (w * 0.92) / max(1, logical.width))
+        big *= scale
+        self.sign_word(cr, 'Boomer', w * 0.03, h * 0.0, big, glow)
+        juke = self.text_layout(cr, 'Juke', big * 0.95)
+        _ink, jl = juke.get_pixel_extents()
+        self.sign_word(cr, 'Juke', w * 0.97 - jl.width, h * 0.36,
+                       big * 0.95, glow)
+
+        # Starbursts
+        self.star(cr, w * 0.93, h * 0.14, h * 0.13, t * 2.1)
+        self.star(cr, w * 0.10, h * 0.80, h * 0.09, t * 2.7 + 1.5)
+        self.star(cr, w * 0.62, h * 0.10, h * 0.06, t * 3.3 + 3.0)
+        return False
+
 # ------------------------------------------------------------------ window
 
 class Jukebox(Gtk.Window):
@@ -763,10 +910,8 @@ class Jukebox(Gtk.Window):
     def build_full(self, page):
         # Top: logo, now-playing title strip, mini player button
         top = Gtk.Box(spacing=16)
-        logo = Gtk.Label(label='Boomer\nJuke')
-        logo.set_justify(Gtk.Justification.CENTER)
-        logo.get_style_context().add_class('logo')
-        top.pack_start(logo, False, False, 0)
+        self.logo = LogoArea(self)
+        top.pack_start(self.logo, False, False, 0)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         card.get_style_context().add_class('card')
@@ -784,6 +929,11 @@ class Jukebox(Gtk.Window):
                                     self.on_mini, scale=1.1)
         mini_btn.set_valign(Gtk.Align.CENTER)
         top.pack_start(mini_btn, False, False, 0)
+        close_btn = self.icon_button('window-close-symbolic', 'Close',
+                                     self.on_close_button, scale=1.1,
+                                     css='danger')
+        close_btn.set_valign(Gtk.Align.CENTER)
+        top.pack_start(close_btn, False, False, 0)
         page.pack_start(top, False, False, 0)
 
         # Progress
@@ -854,21 +1004,43 @@ class Jukebox(Gtk.Window):
         self.search.set_hexpand(True)
         self.search.connect('search-changed', lambda *_: self.refresh())
         tabs.pack_start(self.search, True, True, 8)
-        page.pack_start(tabs, False, False, 0)
-
-        # Bar above the list: back / heading / sort / play all / shuffle
-        bar = Gtk.Box(spacing=10)
-        self.back_btn = self.text_button('◀  Back', self.on_back)
-        self.list_heading = Gtk.Label(xalign=0)
-        self.list_heading.get_style_context().add_class('heading')
-        self.list_heading.set_ellipsize(Pango.EllipsizeMode.END)
         self.play_all_btn = self.text_button('▶  Play all', self.on_play_all)
         self.play_all_btn.get_style_context().add_class('accent')
         self.shuffle_btn = self.text_button('Shuffle', self.on_shuffle)
-        bar.pack_start(self.back_btn, False, False, 0)
-        bar.pack_start(self.list_heading, True, True, 6)
+        tabs.pack_start(self.play_all_btn, False, False, 0)
+        tabs.pack_start(self.shuffle_btn, False, False, 0)
+        page.pack_start(tabs, False, False, 0)
+
+        # Two side-by-side panels: artists/albums/genres on the left,
+        # the songs of the one picked on the right.
+        self.split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.split.set_wide_handle(True)
+        self.split_set = False
+        self.split.connect('size-allocate', self.on_split_allocate)
+
+        self.group_store = Gtk.ListStore(str, str, str, int)
+        self.group_view = Gtk.TreeView(model=self.group_store)
+        self.group_cols = []
+        for i, title in enumerate(('Name', 'Artist', 'Songs')):
+            col = self.add_column(self.group_view, title, i, expand=(i < 2))
+            col.connect('clicked', self.on_group_header, i)
+            self.group_cols.append(col)
+        self.group_select = self.group_view.get_selection()
+        self.group_select.set_mode(Gtk.SelectionMode.BROWSE)
+        self.group_select.connect('changed', self.on_group_selected)
+        self.selecting = False
+        self.left_panel = self.scrolled(self.group_view)
+        self.left_panel.set_size_request(220, -1)
+        self.split.pack1(self.left_panel, resize=True, shrink=False)
+
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        bar = Gtk.Box(spacing=8)
+        self.list_heading = Gtk.Label(xalign=0)
+        self.list_heading.get_style_context().add_class('heading')
+        self.list_heading.set_ellipsize(Pango.EllipsizeMode.END)
+        bar.pack_start(self.list_heading, True, True, 8)
         self.sort_box = Gtk.Box(spacing=8)
-        sort_lbl = Gtk.Label(label='Sort by:')
+        sort_lbl = Gtk.Label(label='Sort:')
         sort_lbl.get_style_context().add_class('dim')
         self.sort_box.pack_start(sort_lbl, False, False, 4)
         self.sort_buttons = {}
@@ -881,34 +1053,23 @@ class Jukebox(Gtk.Window):
             b.connect('toggled', self.on_sort, key)
             self.sort_buttons[key] = b
             self.sort_box.pack_start(b, False, False, 0)
-        bar.pack_end(self.shuffle_btn, False, False, 0)
-        bar.pack_end(self.play_all_btn, False, False, 0)
-        bar.pack_end(self.sort_box, False, False, 12)
-        page.pack_start(bar, False, False, 0)
-
-        # The two list views
-        self.stack = Gtk.Stack()
-        self.group_store = Gtk.ListStore(str, str, str, int)
-        self.group_view = Gtk.TreeView(model=self.group_store)
-        self.group_cols = []
-        for i, title in enumerate(('Name', 'Artist', 'Songs')):
-            col = self.add_column(self.group_view, title, i, expand=(i < 2))
-            col.connect('clicked', self.on_group_header, i)
-            self.group_cols.append(col)
-        self.group_view.connect('row-activated', self.on_group_clicked)
-        self.stack.add_named(self.scrolled(self.group_view), 'groups')
+        bar.pack_end(self.sort_box, False, False, 0)
+        right.pack_start(bar, False, False, 0)
 
         self.song_store = Gtk.ListStore(str, str, str, str, str, int)
         self.song_view = Gtk.TreeView(model=self.song_store)
+        self.song_cols = {}
         for i, title in enumerate(('', 'Title', 'Artist', 'Album', 'Time')):
             col = self.add_column(self.song_view, title, i,
                                   expand=(i in (1, 2, 3)))
             key = {1: 'title', 2: 'artist', 3: 'album'}.get(i)
             if key:
                 col.connect('clicked', self.on_song_header, key)
+            self.song_cols[i] = col
         self.song_view.connect('row-activated', self.on_song_clicked)
-        self.stack.add_named(self.scrolled(self.song_view), 'songs')
-        page.pack_start(self.stack, True, True, 0)
+        right.pack_start(self.scrolled(self.song_view), True, True, 0)
+        self.split.pack2(right, resize=True, shrink=False)
+        page.pack_start(self.split, True, True, 0)
 
         # Settings along the bottom
         bottom = Gtk.Box(spacing=10)
@@ -933,29 +1094,44 @@ class Jukebox(Gtk.Window):
         self.build_colour_popover()
 
     def build_mini(self, page):
-        self.mini_title = Gtk.Label(label='Nothing playing yet')
+        # Top line: song name, then Full size and Close
+        top = Gtk.Box(spacing=10)
+        self.mini_title = Gtk.Label(label='Nothing playing yet', xalign=0)
         self.mini_title.get_style_context().add_class('mini-title')
         self.mini_title.set_ellipsize(Pango.EllipsizeMode.END)
-        self.mini_title.set_max_width_chars(28)
-        page.pack_start(self.mini_title, False, False, 0)
-        row = Gtk.Box(spacing=12)
+        self.mini_title.set_max_width_chars(20)
+        top.pack_start(self.mini_title, True, True, 6)
+        full = self.icon_button('view-fullscreen-symbolic', 'Full size',
+                                self.on_full, scale=1.0)
+        close = self.icon_button('window-close-symbolic', 'Close',
+                                 self.on_close_button, scale=1.0,
+                                 css='danger')
+        top.pack_end(close, False, False, 0)
+        top.pack_end(full, False, False, 0)
+        page.pack_start(top, False, False, 0)
+        # Bottom line: the big playing controls
+        row = Gtk.Box(spacing=10)
         row.set_halign(Gtk.Align.CENTER)
+        prev = self.icon_button('media-skip-backward-symbolic', 'Previous',
+                                self.on_prev, scale=1.2)
         play = self.icon_button('media-playback-start-symbolic', 'Play',
-                                self.on_play_pause, scale=1.6, css='accent')
-        play.set_size_request(170, -1)
+                                self.on_play_pause, scale=1.5, css='accent')
+        play.set_size_request(160, -1)
         self.play_btns.append(play)
+        nxt = self.icon_button('media-skip-forward-symbolic', 'Next',
+                               self.on_next, scale=1.2)
         stop = self.icon_button('media-playback-stop-symbolic', 'Stop',
-                                self.on_stop, scale=1.3)
+                                self.on_stop, scale=1.2)
         down = self.icon_button('audio-volume-low-symbolic', 'Quieter',
-                                self.on_vol_down, scale=1.3)
+                                self.on_vol_down, scale=1.2)
         vol = Gtk.Label()
         vol.set_width_chars(4)
         self.vol_labels.append(vol)
         up = self.icon_button('audio-volume-high-symbolic', 'Louder',
-                              self.on_vol_up, scale=1.3)
-        full = self.icon_button('view-fullscreen-symbolic', 'Full size',
-                                self.on_full, scale=1.3)
-        for w in (play, stop, down, vol, up, full):
+                              self.on_vol_up, scale=1.2)
+        gap = Gtk.Box()
+        gap.set_size_request(16, -1)
+        for w in (prev, play, nxt, stop, gap, down, vol, up):
             row.pack_start(w, False, False, 0)
         page.pack_start(row, False, False, 0)
         self.update_volume_label()
@@ -1034,6 +1210,8 @@ class Jukebox(Gtk.Window):
         self.css.load_from_data(make_css(size, self.pal).encode())
         for img, scale in self.icons:
             img.set_pixel_size(int(size * scale * 1.33))
+        self.logo.set_text_size(size)
+        self.logo.queue_draw()
         self.fade_btn.set_label(
             'Crossfade: %s' % ('%d sec' % self.settings['crossfade']
                                if self.settings['crossfade'] else 'Off'))
@@ -1123,87 +1301,107 @@ class Jukebox(Gtk.Window):
         text = ' '.join(fields).lower()
         return all(word in text for word in q.split())
 
+    GROUP_FIELD = {'artists': 'artist', 'albums': 'album', 'genres': 'genre'}
+
     def refresh(self):
-        if self.mode == 'songs' or self.group is not None:
-            self.show_songs()
+        if self.mode == 'songs':
+            self.left_panel.hide()
+            self.group = None
         else:
+            self.left_panel.show()
             self.show_groups()
+        self.show_songs()
+
+    def searched_songs(self):
+        return [s for s in self.songs
+                if self.matches(s['title'], s['artist'], s['album'],
+                                s['genre'])]
 
     def show_groups(self):
-        field = {'artists': 'artist', 'albums': 'album',
-                 'genres': 'genre'}[self.mode]
+        field = self.GROUP_FIELD[self.mode]
         groups = {}
-        for s in self.songs:
+        for s in self.searched_songs():
             key = (s[field], s['artist'] if field == 'album' else '')
             groups[key] = groups.get(key, 0) + 1
         rows = [(name, artist, count)
-                for (name, artist), count in groups.items()
-                if self.matches(name, artist)]
+                for (name, artist), count in groups.items()]
         if self.group_sort == 'artist' and field == 'album':
             rows.sort(key=lambda r: (sort_text(r[1]), sort_text(r[0])))
         elif self.group_sort == 'count':
             rows.sort(key=lambda r: (-r[2], sort_text(r[0])))
         else:
             rows.sort(key=lambda r: (sort_text(r[0]), sort_text(r[1])))
-        self.group_store.clear()
-        for name, artist, count in rows:
-            self.group_store.append(
-                [name, artist,
-                 '%d song%s' % (count, '' if count == 1 else 's'), count])
         names = {'artists': 'Artist', 'albums': 'Album', 'genres': 'Genre'}
         self.group_cols[0].set_title(names[self.mode])
         self.group_cols[1].set_visible(field == 'album')
-        self.stack.set_visible_child_name('groups')
-        self.back_btn.hide()
-        self.sort_box.hide()
-        self.play_all_btn.hide()
-        self.shuffle_btn.hide()
-        if not self.songs:
-            self.list_heading.set_text('No music found yet')
+        self.selecting = True  # filling the list is not a click
+        self.group_store.clear()
+        pick = None
+        for i, (name, artist, count) in enumerate(rows):
+            self.group_store.append(
+                [name, artist,
+                 '%d song%s' % (count, '' if count == 1 else 's'), count])
+            if self.group and (field, name, artist) == self.group:
+                pick = i
+        if rows:
+            if pick is None:
+                pick = 0  # nothing picked yet: show the first one
+                name, artist, _ = rows[0]
+                self.group = (field, name, artist)
+                self.song_sort = 'album' if field != 'genre' else 'artist'
+            path = Gtk.TreePath(pick)
+            self.group_select.select_path(path)
+            self.group_view.scroll_to_cell(path, None, False, 0, 0)
         else:
-            self.list_heading.set_text('%d %s — click one to see its songs'
-                                       % (len(rows), self.mode))
+            self.group = None
+        self.selecting = False
 
     def show_songs(self):
+        items = self.searched_songs()
         if self.group is not None:
             field, value, artist = self.group
-            items = [s for s in self.songs if s[field] == value and
+            items = [s for s in items if s[field] == value and
                      (not artist or s['artist'] == artist)]
-        else:
-            items = self.songs
-        items = [s for s in items
-                 if self.matches(s['title'], s['artist'], s['album'],
-                                 s['genre'])]
+        elif self.mode != 'songs':
+            items = []
         items.sort(key=SONG_SORTS[self.song_sort])
         self.shown_songs = items
         self.song_store.clear()
         for i, s in enumerate(items):
             self.song_store.append([
-                '▶' if s is self.current else '', s['title'], s['artist'],
+                '▶' if self.is_current(s) else '', s['title'], s['artist'],
                 s['album'], fmt_time(s['length']), i])
-        self.stack.set_visible_child_name('songs')
-        self.back_btn.set_visible(self.group is not None)
-        self.sort_box.show()
-        self.play_all_btn.set_visible(bool(items))
-        self.shuffle_btn.set_visible(len(items) > 1)
+        field = self.group[0] if self.group else None
+        # No need to repeat the artist or album that is picked on the left.
+        self.song_cols[2].set_visible(field not in ('artist',))
+        self.song_cols[3].set_visible(field not in ('album',))
+        self.play_all_btn.set_sensitive(bool(items))
+        self.shuffle_btn.set_sensitive(len(items) > 1)
         self.sort_buttons[self.song_sort].set_active(True)
         n = '%d song%s' % (len(items), '' if len(items) == 1 else 's')
-        if self.group is not None:
-            field, value, artist = self.group
-            if field == 'album' and artist:
-                self.list_heading.set_text('%s (%s) — %s'
-                                           % (value, artist, n))
-            else:
-                self.list_heading.set_text('%s — %s' % (value, n))
+        if not self.songs:
+            self.list_heading.set_text('No music found yet')
+        elif self.group is not None:
+            self.list_heading.set_text('%s — %s' % (self.group[1], n))
+        elif self.mode == 'songs':
+            self.list_heading.set_text('All songs — %s' % n)
         else:
-            self.list_heading.set_text(n if self.songs
-                                       else 'No music found yet')
+            self.list_heading.set_text('Nothing matches the search')
 
     def mark_playing(self):
         for row in self.song_store:
             i = row[5]
             s = self.shown_songs[i] if i < len(self.shown_songs) else None
-            row[0] = '▶' if s is not None and s is self.current else ''
+            row[0] = '▶' if s is not None and self.is_current(s) else ''
+
+    def is_current(self, song):
+        return (self.current is not None and
+                song['path'] == self.current['path'])
+
+    def on_split_allocate(self, paned, alloc):
+        if not self.split_set and alloc.width > 100:
+            self.split_set = True
+            paned.set_position(int(alloc.width * 0.36))
 
     # ----------------------------------------------------------- handlers
     def on_tab(self, button, key):
@@ -1217,26 +1415,25 @@ class Jukebox(Gtk.Window):
         self.search.set_text('')
         self.refresh()
 
-    def on_group_clicked(self, view, path, col):
-        row = self.group_store[path]
-        field = {'artists': 'artist', 'albums': 'album',
-                 'genres': 'genre'}[self.mode]
-        self.group = (field, row[0], row[1] if field == 'album' else '')
-        self.song_sort = 'album' if field != 'genre' else 'artist'
-        self.search.set_text('')
-        self.refresh()
-
-    def on_back(self, *_):
-        self.group = None
-        self.song_sort = self.settings['song_sort']
-        self.search.set_text('')
-        self.refresh()
+    def on_group_selected(self, selection):
+        if self.selecting:
+            return
+        model, it = selection.get_selected()
+        if it is None:
+            return
+        field = self.GROUP_FIELD[self.mode]
+        name, artist = model[it][0], model[it][1]
+        group = (field, name, artist if field == 'album' else '')
+        if group != self.group:
+            self.group = group
+            self.song_sort = 'album' if field != 'genre' else 'artist'
+            self.show_songs()
 
     def set_song_sort(self, key):
         self.song_sort = key
         if self.group is None:
             self.settings['song_sort'] = key  # remember for All Songs
-        self.refresh()
+        self.show_songs()
 
     def on_sort(self, button, key):
         if button.get_active() and key != self.song_sort:
@@ -1556,6 +1753,10 @@ class Jukebox(Gtk.Window):
     def autosave(self):
         self.save_settings()  # in case the computer is switched off
         return True
+
+    def on_close_button(self, *_):
+        self.on_close()
+        self.destroy()
 
     def on_close(self, *_):
         self.save_settings()
