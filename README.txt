@@ -48,3 +48,7 @@ HOW TO USE IT
 TO REMOVE IT
 Open the boomerjuke folder in a Terminal and type:  bash uninstall.sh
 Your music files are never changed or deleted.
+
+LICENCE
+MIT - see the LICENSE file. You can use, change and share this freely,
+as long as the copyright notice stays with it.
