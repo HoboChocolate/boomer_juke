@@ -22,8 +22,10 @@ There is also a BoomerJuke icon on the desktop.
 HOW TO USE IT
 - It finds the music in your Music folder by itself.
   If your music is somewhere else, click "Music folder..." at the bottom.
-- Pick Artists, Albums, All Songs or Genres, then click once on what you want.
+- Pick Artists, Albums, All Songs or Genres. The list on the left shows the
+  artists (or albums or genres). Click one, and its songs show on the right.
 - Click a song once to play it. The songs after it play next.
+- You can drag the bar between the two lists to make either side wider.
 - "Play all" plays the whole list. "Shuffle" plays it in random order.
 - "Sort by" puts the songs in order by Title, Artist, Album or Year.
 - Type in the Search box to find a song, artist or album.
@@ -35,8 +37,11 @@ HOW TO USE IT
 - "Crossfade" blends the end of one song into the next. Click it to choose
   Off, 3, 6 or 10 seconds.
 - "Mini player" (top right), or the window's minimise button, shrinks
-  BoomerJuke to a small bar with big Play, Stop and volume buttons that stays
-  in front of other windows. "Full size" brings the big player back.
+  BoomerJuke to a small bar with big Previous, Play, Next, Stop and volume
+  buttons that stays in front of other windows. "Full size" brings the big
+  player back.
+- The red "Close" button (top right, and on the mini player) closes
+  BoomerJuke. It remembers where you were for next time.
 - Everything is remembered when you close it, including the song you were
   on, so pressing Play carries on where you left off.
 

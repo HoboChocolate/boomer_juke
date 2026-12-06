@@ -10,7 +10,8 @@ echo "BoomerJuke: installing the music parts it needs (you may be asked for your
 sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
     gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-    gstreamer1.0-plugins-ugly gstreamer1.0-libav python3-mutagen
+    gstreamer1.0-plugins-ugly gstreamer1.0-libav python3-mutagen \
+    fonts-lobstertwo fonts-leckerli-one
 
 echo "Copying the player..."
 mkdir -p "$APP_DIR" "$HOME/.local/share/applications"
