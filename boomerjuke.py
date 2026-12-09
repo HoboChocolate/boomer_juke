@@ -28,7 +28,7 @@ except ImportError:  # still works without it, using file and folder names
     mutagen = None
 
 APP_NAME = 'BoomerJuke'
-VERSION = '3.0'
+VERSION = '3.1'
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), 'boomerjuke')
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), 'boomerjuke')
 SETTINGS_FILE = os.path.join(CONFIG_DIR, 'settings.json')
@@ -38,6 +38,9 @@ OLD_SETTINGS_FILE = os.path.join(GLib.get_user_config_dir(), 'big-jukebox',
 AUDIO_EXT = {'.mp3', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.aac',
              '.wma', '.wav', '.aif', '.aiff', '.ape', '.wv', '.mpc'}
 MIN_FONT, MAX_FONT = 14, 48
+FRAME_ALLOWANCE = 80     # title bar and window border
+MIN_LIST_HEIGHT = 120    # always leave room for a few songs
+COMPACT_HEIGHT = 700     # under this, trim the trimmings
 CROSSFADE_CHOICES = (0, 3, 6, 10)
 UNKNOWN_ARTIST = 'Unknown Artist'
 UNKNOWN_ALBUM = 'Unknown Album'
@@ -57,17 +60,68 @@ def default_music_dir():
     return d or os.path.expanduser('~/Music')
 
 
-def default_font_size():
-    # First run only: pick a size that fits the screen. Changeable in the app.
+def monitor_for(window=None):
+    """The monitor the window is on, or the main one if it is not up yet."""
+    display = Gdk.Display.get_default()
+    if display is None:
+        return None
+    if window is not None:
+        gdk_window = window.get_window()
+        if gdk_window is not None:
+            monitor = display.get_monitor_at_window(gdk_window)
+            if monitor is not None:
+                return monitor
+    monitor = display.get_primary_monitor()
+    if monitor is not None:
+        return monitor
+    if display.get_n_monitors() > 0:
+        return display.get_monitor(0)
+    return None
+
+
+def work_area(window=None):
+    """How much screen there is to play with, in pixels.
+
+    The monitor less the panels and docks the desktop keeps for itself,
+    so a window this size does not hide its own bottom edge behind the
+    taskbar.
+    """
     try:
-        geo = Gdk.Display.get_default().get_monitor(0).get_geometry()
-        if geo.height < 900:
-            return 18
-        if geo.height < 1200:
-            return 22
-        return 26
+        monitor = monitor_for(window)
+        if monitor is not None:
+            for rect in (monitor.get_workarea(), monitor.get_geometry()):
+                if rect is not None and rect.width > 0 and rect.height > 0:
+                    return rect.width, rect.height
     except Exception:
-        return 22
+        pass
+    return 1024, 600  # a cautious guess if the screen will not say
+
+
+def room_for_window(window=None):
+    """The work area, less what the window manager spends on the frame."""
+    width, height = work_area(window)
+    return max(480, width - 20), max(360, height - FRAME_ALLOWANCE)
+
+
+def default_font_size():
+    """First run only: a starting text size for this screen.
+
+    Jukebox.fit_to_screen measures the real window once it is open and
+    shrinks this further if it still does not fit. Either way the size
+    is changeable any time with Smaller and Bigger.
+    """
+    _, height = room_for_window()
+    if height < 560:
+        return 14
+    if height < 660:
+        return 16
+    if height < 780:
+        return 18
+    if height < 900:
+        return 20
+    if height < 1100:
+        return 24
+    return 26
 
 
 DEFAULTS = {
@@ -706,7 +760,15 @@ class LogoArea(Gtk.DrawingArea):
 
     def set_text_size(self, size_pt):
         px = size_pt * 1.33
-        self.set_size_request(int(px * 7.2), int(px * 4.4))
+        width, height = int(px * 7.2), int(px * 4.4)
+        # The sign never takes more than a fifth of the screen height,
+        # or there is nothing left for the songs.
+        _, room = room_for_window(self.app)
+        cap = max(60, int(room * 0.18))
+        if height > cap:
+            width = int(width * cap / height)
+            height = cap
+        self.set_size_request(width, height)
 
     @staticmethod
     def rgb(hex_colour):
@@ -840,6 +902,7 @@ class Jukebox(Gtk.Window):
         self.shown_songs = []    # songs in the list, in the order shown
         self.dragging = False
         self.restored = False
+        self.fitted = False
         self.icons = []          # (image, scale) so icons follow text size
         self.session_active = True
         self.iconified = False
@@ -854,10 +917,16 @@ class Jukebox(Gtk.Window):
 
         self.build()
         self.apply_style()
+        room_w, room_h = room_for_window()
         w, h = self.settings['window_size']
-        self.set_default_size(max(600, w), max(400, h))
+        # Never open bigger than the screen. A window taller than the
+        # desktop hides its own bottom row of buttons, and the window
+        # manager will not shrink it past what the contents ask for.
+        self.set_default_size(min(max(600, w), room_w),
+                              min(max(400, h), room_h))
         if self.settings['maximized']:
             self.maximize()
+        self.connect('map-event', self.on_first_map)
         self.connect('delete-event', self.on_close)
         self.connect('key-press-event', self.on_key)
         self.connect('window-state-event', self.on_window_state)
@@ -899,9 +968,19 @@ class Jukebox(Gtk.Window):
         self.add(self.frame)
         self.full_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                                 spacing=10)
+        # The last resort, for a screen too small even for the compact
+        # layout: the player scrolls instead of pushing its own bottom
+        # row of buttons off the edge of the desktop. On a screen with
+        # room for the layout, no scrollbar ever appears.
+        self.full_scroll = Gtk.ScrolledWindow()
+        self.full_scroll.set_policy(Gtk.PolicyType.AUTOMATIC,
+                                    Gtk.PolicyType.AUTOMATIC)
+        self.full_scroll.set_propagate_natural_height(False)
+        self.full_scroll.set_min_content_height(240)
+        self.full_scroll.add(self.full_box)
         self.mini_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                                 spacing=10)
-        self.frame.pack_start(self.full_box, True, True, 0)
+        self.frame.pack_start(self.full_scroll, True, True, 0)
         self.frame.pack_start(self.mini_box, True, True, 0)
         self.frame.set_rail(self.frame.tube)
         self.build_full(self.full_box)
@@ -960,7 +1039,7 @@ class Jukebox(Gtk.Window):
         play_btn = self.icon_button('media-playback-start-symbolic', 'Play',
                                     self.on_play_pause, scale=2.0,
                                     css='accent')
-        play_btn.set_size_request(230, -1)
+        self.play_btn = play_btn
         self.play_btns.append(play_btn)
         stop_btn = self.icon_button('media-playback-stop-symbolic', 'Stop',
                                     self.on_stop)
@@ -1030,8 +1109,8 @@ class Jukebox(Gtk.Window):
         self.group_select.connect('changed', self.on_group_selected)
         self.selecting = False
         self.left_panel = self.scrolled(self.group_view)
-        self.left_panel.set_size_request(220, -1)
-        self.split.pack1(self.left_panel, resize=True, shrink=False)
+        self.left_panel.set_size_request(140, -1)
+        self.split.pack1(self.left_panel, resize=True, shrink=True)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         bar = Gtk.Box(spacing=8)
@@ -1067,8 +1146,9 @@ class Jukebox(Gtk.Window):
                 col.connect('clicked', self.on_song_header, key)
             self.song_cols[i] = col
         self.song_view.connect('row-activated', self.on_song_clicked)
-        right.pack_start(self.scrolled(self.song_view), True, True, 0)
-        self.split.pack2(right, resize=True, shrink=False)
+        self.song_panel = self.scrolled(self.song_view)
+        right.pack_start(self.song_panel, True, True, 0)
+        self.split.pack2(right, resize=True, shrink=True)
         page.pack_start(self.split, True, True, 0)
 
         # Settings along the bottom
@@ -1200,9 +1280,32 @@ class Jukebox(Gtk.Window):
         view.set_enable_search(False)
         view.set_grid_lines(Gtk.TreeViewGridLines.HORIZONTAL)
         sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # Both directions scroll, so a narrow screen slides the columns
+        # instead of forcing the whole window wider than the desktop.
+        sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        sw.set_min_content_height(MIN_LIST_HEIGHT)
         sw.add(view)
         return sw
+
+    def apply_layout(self):
+        """Trim the layout to suit the screen this window is on.
+
+        A short screen keeps the big buttons, which are the point of
+        BoomerJuke, and gives up the decoration: the jukebox sign, the
+        generous gaps, and some of the song list's minimum height.
+        """
+        _, room = room_for_window(self)
+        compact = room < COMPACT_HEIGHT
+        self.full_box.set_spacing(4 if compact else 10)
+        rows = MIN_LIST_HEIGHT // 2 if compact else MIN_LIST_HEIGHT
+        for panel in (self.left_panel, self.song_panel):
+            panel.set_min_content_height(rows)
+        # set_no_show_all keeps show_all() from putting the sign back.
+        self.logo.set_no_show_all(compact)
+        if compact:
+            self.logo.hide()
+        else:
+            self.logo.show()
 
     def apply_style(self):
         size = self.settings['font_size']
@@ -1212,6 +1315,9 @@ class Jukebox(Gtk.Window):
             img.set_pixel_size(int(size * scale * 1.33))
         self.logo.set_text_size(size)
         self.logo.queue_draw()
+        # Play stays the widest button, in proportion to the text.
+        self.play_btn.set_size_request(max(120, int(size * 8)), -1)
+        self.apply_layout()
         self.fade_btn.set_label(
             'Crossfade: %s' % ('%d sec' % self.settings['crossfade']
                                if self.settings['crossfade'] else 'Off'))
@@ -1591,6 +1697,37 @@ class Jukebox(Gtk.Window):
                 self.len_label.set_text('0:00')
         return True
 
+    def on_first_map(self, *_):
+        # Fit to the screen the window actually opened on, which is only
+        # knowable once it is on one.
+        if not self.fitted:
+            self.fitted = True
+            GLib.idle_add(self.fit_to_screen)
+        return False
+
+    def fit_to_screen(self):
+        """Shrink the text until the whole player fits this screen.
+
+        Every row above and below the song lists grows with the text
+        size, so the text size is what decides whether the bottom row of
+        buttons can be reached at all. This only ever makes text smaller,
+        and only when it must, so a size that fits is always left alone.
+        """
+        room_w, room_h = room_for_window(self)
+        while self.settings['font_size'] > MIN_FONT:
+            need_h = self.full_box.get_preferred_height()[0]
+            need_w = self.full_box.get_preferred_width()[0]
+            if not need_h:
+                return False  # not on screen yet, nothing to measure
+            if need_h <= room_h and need_w <= room_w:
+                break
+            self.settings['font_size'] -= 2
+            self.apply_style()
+        width, height = self.get_size()
+        if width > room_w or height > room_h:
+            self.resize(min(width, room_w), min(height, room_h))
+        return False
+
     def change_font(self, delta):
         self.settings['font_size'] = max(
             MIN_FONT, min(MAX_FONT, self.settings['font_size'] + delta))
@@ -1628,7 +1765,7 @@ class Jukebox(Gtk.Window):
 
     def on_mini(self, *_):
         self.settings['mini'] = True
-        self.full_box.hide()
+        self.full_scroll.hide()
         self.mini_box.show_all()
         self.unmaximize()
         self.set_keep_above(True)  # stays in front of other windows
@@ -1639,13 +1776,15 @@ class Jukebox(Gtk.Window):
         self.settings['mini'] = False
         self.set_keep_above(False)
         self.mini_box.hide()
-        self.full_box.show_all()
+        self.full_scroll.show_all()
         self.refresh()
         self.apply_style()
+        room_w, room_h = room_for_window(self)
         w, h = self.settings['window_size']
-        self.resize(max(600, w), max(400, h))
+        self.resize(min(max(600, w), room_w), min(max(400, h), room_h))
         if self.settings['maximized']:
             self.maximize()
+        GLib.idle_add(self.fit_to_screen)
 
     def update_animation(self):
         # The neon lights only move while someone can see them: not when

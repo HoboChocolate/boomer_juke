@@ -31,6 +31,9 @@ HOW TO USE IT
 - Type in the Search box to find a song, artist or album.
 - The space bar also pauses and plays.
 - "Stop" stops the song. "Play" then starts it again from the beginning.
+- It sizes itself to your screen when it opens, so everything fits and
+  the buttons along the bottom are always reachable. On a smaller
+  screen the jukebox sign is left out to make room for the songs.
 - "Smaller" / "Bigger" at the bottom change the text size.
 - "Colours..." picks Cherry Red, Sunny Yellow, Sky Blue or Chrome Silver,
   Dark or Light, and whether the neon lights move.
