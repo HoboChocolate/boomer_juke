@@ -35,6 +35,10 @@ HOW TO USE IT
   the buttons along the bottom are always reachable. On a smaller
   screen the jukebox sign is left out to make room for the songs.
 - "Smaller" / "Bigger" at the bottom change the text size.
+- BoomerJuke appears under "Launch Player" when you click the volume
+  icon in the panel, and that menu will play, pause and skip for you
+  once it is running. The media keys on a keyboard work too. The
+  volume menu learns BoomerJuke the first time you run it.
 - "Colours..." picks Cherry Red, Sunny Yellow, Sky Blue or Chrome Silver,
   Dark or Light, and whether the neon lights move.
 - "Crossfade" blends the end of one song into the next. Click it to choose

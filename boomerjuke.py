@@ -28,7 +28,7 @@ except ImportError:  # still works without it, using file and folder names
     mutagen = None
 
 APP_NAME = 'BoomerJuke'
-VERSION = '3.1'
+VERSION = '3.2'
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), 'boomerjuke')
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), 'boomerjuke')
 SETTINGS_FILE = os.path.join(CONFIG_DIR, 'settings.json')
@@ -883,7 +883,272 @@ class LogoArea(Gtk.DrawingArea):
         self.star(cr, w * 0.62, h * 0.10, h * 0.06, t * 3.3 + 3.0)
         return False
 
+
 # ------------------------------------------------------------------ window
+
+# ---------------------------------------------------------------------------
+# MPRIS: how the desktop talks to a music player
+# ---------------------------------------------------------------------------
+# MPRIS is the standard the Linux desktop uses to find music players and
+# control them. Speaking it gets BoomerJuke three things: it appears in
+# the volume icon's "Launch Player" list, that menu grows play, pause and
+# skip buttons with the track name, and the media keys on a keyboard
+# start working.
+#
+# The list in the volume menu is worth a word, because it is not what you
+# would guess. Cinnamon does not scan installed programs for music
+# players. It remembers every player that has ever announced itself over
+# MPRIS, by the name of its .desktop file, and lists those. So BoomerJuke
+# appears there from the first time it is run after this, and stays in
+# the list afterwards whether it is running or not.
+#
+# DESKTOP_ENTRY has to match the launcher install.sh writes, without the
+# .desktop on the end, or the menu has a name it cannot look up.
+MPRIS_NAME = 'org.mpris.MediaPlayer2.boomerjuke'
+MPRIS_PATH = '/org/mpris/MediaPlayer2'
+MPRIS_ROOT = 'org.mpris.MediaPlayer2'
+MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
+DESKTOP_ENTRY = 'boomerjuke'
+NO_TRACK = '/org/mpris/MediaPlayer2/TrackList/NoTrack'
+
+MPRIS_XML = """
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Raise"/>
+    <method name="Quit"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/>
+    <property name="Identity" type="s" access="read"/>
+    <property name="DesktopEntry" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/>
+    <property name="SupportedMimeTypes" type="as" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Next"/>
+    <method name="Previous"/>
+    <method name="Pause"/>
+    <method name="PlayPause"/>
+    <method name="Stop"/>
+    <method name="Play"/>
+    <method name="Seek">
+      <arg direction="in" type="x" name="Offset"/>
+    </method>
+    <method name="SetPosition">
+      <arg direction="in" type="o" name="TrackId"/>
+      <arg direction="in" type="x" name="Position"/>
+    </method>
+    <method name="OpenUri">
+      <arg direction="in" type="s" name="Uri"/>
+    </method>
+    <signal name="Seeked">
+      <arg type="x" name="Position"/>
+    </signal>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="Volume" type="d" access="readwrite"/>
+    <property name="Position" type="x" access="read"/>
+    <property name="Rate" type="d" access="readwrite"/>
+    <property name="MinimumRate" type="d" access="read"/>
+    <property name="MaximumRate" type="d" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanSeek" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+</node>
+"""
+
+
+class Mpris:
+    """Puts BoomerJuke on the session bus as a music player.
+
+    Everything here is best effort. If there is no session bus - over a
+    plain ssh connection, say - the player goes on working exactly as it
+    did before, just without the desktop knowing about it.
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self.conn = None
+        self.registered = []
+        self.last = {}
+        self.owner = 0
+        try:
+            self.owner = Gio.bus_own_name(
+                Gio.BusType.SESSION, MPRIS_NAME,
+                Gio.BusNameOwnerFlags.NONE,
+                self.on_bus, None, None)
+        except Exception as err:          # no session bus: carry on quietly
+            print('MPRIS unavailable:', err, file=sys.stderr)
+
+    def on_bus(self, connection, name):
+        self.conn = connection
+        try:
+            node = Gio.DBusNodeInfo.new_for_xml(MPRIS_XML)
+            for iface in node.interfaces:
+                self.registered.append(connection.register_object(
+                    MPRIS_PATH, iface, self.on_method, self.on_get,
+                    self.on_set))
+        except Exception as err:
+            print('MPRIS could not register:', err, file=sys.stderr)
+
+    # ---- what the desktop may ask us to do --------------------------
+    def on_method(self, connection, sender, path, iface, method, args,
+                  invocation):
+        app = self.app
+        if method == 'Raise':
+            app.present()
+        elif method == 'Quit':
+            app.on_close_button()
+        elif method == 'Next':
+            app.on_next()
+        elif method == 'Previous':
+            app.on_prev()
+        elif method == 'PlayPause':
+            app.on_play_pause()
+        elif method == 'Play':
+            if not app.player.playing:
+                app.on_play_pause()
+        elif method == 'Pause':
+            if app.player.playing:
+                app.on_play_pause()
+        elif method == 'Stop':
+            app.on_stop()
+        elif method == 'Seek':
+            self.seek_to(app.player.position() + args[0] / 1e6)
+        elif method == 'SetPosition':
+            self.seek_to(args[1] / 1e6)
+        # OpenUri is declared because the standard asks for it, but
+        # BoomerJuke plays its own library rather than arbitrary files.
+        invocation.return_value(None)
+        self.changed()
+
+    def seek_to(self, seconds):
+        app = self.app
+        if app.current is None or app.stopped:
+            return
+        seconds = max(0.0, min(seconds, app.player.duration() or seconds))
+        app.player.seek(seconds)
+        if self.conn is not None:
+            self.conn.emit_signal(
+                None, MPRIS_PATH, MPRIS_PLAYER, 'Seeked',
+                GLib.Variant.new_tuple(GLib.Variant('x',
+                                                    int(seconds * 1e6))))
+
+    # ---- what the desktop may ask us about --------------------------
+    def status(self):
+        app = self.app
+        if app.current is None or app.stopped:
+            return 'Stopped'
+        return 'Playing' if app.player.playing else 'Paused'
+
+    def metadata(self):
+        """The track, in the shape MPRIS wants it.
+
+        Lengths are in microseconds and the track id has to be a D-Bus
+        object path, not a number, which is why it is dressed up as one.
+        """
+        song = self.app.current
+        if song is None:
+            return GLib.Variant('a{sv}', {
+                'mpris:trackid': GLib.Variant('o', NO_TRACK)})
+        length = self.app.player.duration() or song.get('length') or 0
+        fields = {
+            'mpris:trackid': GLib.Variant(
+                'o', '/org/mpris/MediaPlayer2/Track/%d'
+                % max(0, self.app.qpos)),
+            'mpris:length': GLib.Variant('x', int(length * 1e6)),
+            'xesam:title': GLib.Variant('s', song.get('title') or ''),
+            'xesam:album': GLib.Variant('s', song.get('album') or ''),
+            'xesam:artist': GLib.Variant(
+                'as', [song.get('artist') or '']),
+            'xesam:url': GLib.Variant(
+                's', GLib.filename_to_uri(song['path'], None)),
+        }
+        return GLib.Variant('a{sv}', fields)
+
+    def player_props(self):
+        """The properties worth telling the desktop about when they move."""
+        app = self.app
+        live = app.current is not None and not app.stopped
+        return {
+            'PlaybackStatus': GLib.Variant('s', self.status()),
+            'Metadata': self.metadata(),
+            'Volume': GLib.Variant('d', app.settings['volume'] / 100.0),
+            'CanGoNext': GLib.Variant(
+                'b', app.current is not None
+                and app.qpos + 1 < len(app.queue)),
+            'CanGoPrevious': GLib.Variant('b', app.current is not None),
+            'CanPlay': GLib.Variant(
+                'b', bool(app.songs) or app.current is not None),
+            'CanPause': GLib.Variant('b', live),
+            'CanSeek': GLib.Variant('b', live),
+        }
+
+    def on_get(self, connection, sender, path, iface, prop):
+        app = self.app
+        if iface == MPRIS_ROOT:
+            return {
+                'CanQuit': GLib.Variant('b', True),
+                'CanRaise': GLib.Variant('b', True),
+                'HasTrackList': GLib.Variant('b', False),
+                'Identity': GLib.Variant('s', APP_NAME),
+                'DesktopEntry': GLib.Variant('s', DESKTOP_ENTRY),
+                'SupportedUriSchemes': GLib.Variant('as', ['file']),
+                'SupportedMimeTypes': GLib.Variant(
+                    'as', ['audio/mpeg', 'audio/flac', 'audio/ogg',
+                           'audio/x-vorbis+ogg', 'audio/opus', 'audio/mp4',
+                           'audio/aac', 'audio/x-ms-wma', 'audio/x-wav',
+                           'audio/x-aiff', 'audio/x-ape',
+                           'audio/x-wavpack', 'audio/x-musepack']),
+            }.get(prop)
+        if iface == MPRIS_PLAYER:
+            if prop == 'Position':
+                return GLib.Variant('x', int(app.player.position() * 1e6))
+            if prop in ('Rate', 'MinimumRate', 'MaximumRate'):
+                return GLib.Variant('d', 1.0)
+            if prop == 'CanControl':
+                return GLib.Variant('b', True)
+            return self.player_props().get(prop)
+        return None
+
+    def on_set(self, connection, sender, path, iface, prop, value):
+        if iface == MPRIS_PLAYER and prop == 'Volume':
+            wanted = int(round(max(0.0, min(1.0, value.get_double())) * 100))
+            self.app.change_volume(wanted - self.app.settings['volume'])
+            return True
+        return prop == 'Rate'      # accept it, politely ignore it
+
+    # ---- telling the desktop when something moved -------------------
+    def changed(self):
+        """Announce whatever has actually changed since last time.
+
+        Called from the handful of places that change what is playing.
+        Sending only the differences keeps the desktop from redrawing
+        its menu every second.
+        """
+        if self.conn is None:
+            return
+        props = self.player_props()
+        moved = {k: v for k, v in props.items()
+                 if k not in self.last or self.last[k] != v}
+        self.last = props
+        if not moved:
+            return
+        try:
+            self.conn.emit_signal(
+                None, MPRIS_PATH, 'org.freedesktop.DBus.Properties',
+                'PropertiesChanged',
+                GLib.Variant.new_tuple(
+                    GLib.Variant('s', MPRIS_PLAYER),
+                    GLib.Variant('a{sv}', moved),
+                    GLib.Variant('as', [])))
+        except Exception as err:
+            print('MPRIS could not send an update:', err, file=sys.stderr)
+
 
 class Jukebox(Gtk.Window):
     def __init__(self):
@@ -908,6 +1173,7 @@ class Jukebox(Gtk.Window):
         self.iconified = False
 
         self.player = Player(self.on_song_finished, self.on_play_error)
+        self.mpris = Mpris(self)
         self.player.set_volume(self.settings['volume'])
 
         self.css = Gtk.CssProvider()
@@ -1622,6 +1888,7 @@ class Jukebox(Gtk.Window):
         self.update_play_button()
 
     def update_play_button(self):
+        self.mpris.changed()
         playing = self.player.playing
         for b in self.play_btns:
             b.icon.set_from_icon_name(
@@ -1663,6 +1930,7 @@ class Jukebox(Gtk.Window):
         self.change_volume(10)
 
     def update_volume_label(self):
+        self.mpris.changed()
         for lbl in self.vol_labels:
             lbl.set_text('%d%%' % self.settings['volume'])
 
@@ -1673,6 +1941,7 @@ class Jukebox(Gtk.Window):
         self.dragging = False
         if self.current is not None and not self.stopped:
             self.player.seek(self.seek.get_value())
+            self.mpris.changed()
 
     def tick(self):
         if self.current is not None and not self.stopped:
