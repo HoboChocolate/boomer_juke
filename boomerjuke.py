@@ -28,7 +28,7 @@ except ImportError:  # still works without it, using file and folder names
     mutagen = None
 
 APP_NAME = 'BoomerJuke'
-VERSION = '3.2'
+VERSION = '3.3'
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), 'boomerjuke')
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), 'boomerjuke')
 SETTINGS_FILE = os.path.join(CONFIG_DIR, 'settings.json')
@@ -748,6 +748,98 @@ class NeonFrame(Gtk.Box):
 LOGO_FONT = 'Lobster Two, Leckerli One, DejaVu Serif'
 
 
+class WrapRow(Gtk.Fixed):
+    """A row of buttons that wraps onto another line when it is narrow.
+
+    Its narrowest is its widest single item, not all of them side by
+    side, so a row of buttons can never force the window wider than the
+    screen. Items that ask to expand (the search box) share any room
+    left over on their line, just as in an ordinary row.
+    """
+
+    def __init__(self, gap, line_gap=8):
+        super().__init__()
+        self.gap = gap
+        self.line_gap = line_gap
+
+    def add_item(self, widget):
+        self.put(widget, 0, 0)
+
+    def get_spacing(self):
+        return self.gap
+
+    def items(self):
+        return [c for c in self.get_children() if c.get_visible()]
+
+    def lines(self, width):
+        gap = self.get_spacing()
+        lines, line, used = [], [], 0
+        for child in self.items():
+            # Something that stretches (the search box, the status line)
+            # only needs its narrowest to share a line.
+            w = child.get_preferred_width()[0 if child.get_hexpand() else 1]
+            if line and used + gap + w > width:
+                lines.append(line)
+                line, used = [], 0
+            used += (gap if line else 0) + w
+            line.append(child)
+        if line:
+            lines.append(line)
+        return lines
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_get_preferred_width(self):
+        items = self.items()
+        if not items:
+            return 0, 0
+        sizes = [c.get_preferred_width() for c in items]
+        gaps = self.get_spacing() * (len(items) - 1)
+        return (max(m for m, _ in sizes), sum(n for _, n in sizes) + gaps)
+
+    def do_get_preferred_height(self):
+        return self.do_get_preferred_height_for_width(
+            self.do_get_preferred_width()[0])
+
+    def do_get_preferred_height_for_width(self, width):
+        lines = self.lines(width)
+        heights = [max(c.get_preferred_height()[1] for c in line)
+                   for line in lines]
+        total = sum(heights) + self.line_gap * max(0, len(lines) - 1)
+        return total, total
+
+    def do_size_allocate(self, alloc):
+        self.set_allocation(alloc)
+        gap = self.get_spacing()
+        y = alloc.y
+        for line in self.lines(alloc.width):
+            sizes = [c.get_preferred_width() for c in line]
+            widths = [n for _, n in sizes]
+            room = alloc.width - gap * (len(line) - 1)
+            spare = room - sum(widths)
+            if spare < 0:
+                # Too wide even alone on its line: squeeze to fit.
+                give = [n - m for m, n in sizes]
+                total = sum(give) or 1
+                widths = [max(m, n + spare * g // total)
+                          for (m, n), g in zip(sizes, give)]
+            else:
+                grow = [c for c in line if c.get_hexpand()]
+                for i, c in enumerate(line):
+                    if c in grow:
+                        widths[i] += spare // len(grow)
+            height = max(c.get_preferred_height()[1] for c in line)
+            x = alloc.x
+            for child, w in zip(line, widths):
+                rect = Gdk.Rectangle()
+                rect.x, rect.y, rect.width, rect.height = x, y, w, height
+                child.size_allocate(rect)
+                x += w + gap
+            y += height + self.line_gap
+        self.set_clip(alloc)
+
+
 class LogoArea(Gtk.DrawingArea):
     """The BoomerJuke sign: 1950s script lettering on a chrome-edged
     boomerang, with twinkling starbursts and a glow that follows the
@@ -1237,11 +1329,18 @@ class Jukebox(Gtk.Window):
         # The last resort, for a screen too small even for the compact
         # layout: the player scrolls instead of pushing its own bottom
         # row of buttons off the edge of the desktop. On a screen with
-        # room for the layout, no scrollbar ever appears.
+        # room for the layout, no scrollbar ever appears. It only ever
+        # scrolls up and down: the rows of buttons wrap instead, and the
+        # text size is kept to what fits across the screen, so there is
+        # no sideways scrollbar to cover the buttons along the bottom.
         self.full_scroll = Gtk.ScrolledWindow()
-        self.full_scroll.set_policy(Gtk.PolicyType.AUTOMATIC,
+        self.full_scroll.set_policy(Gtk.PolicyType.NEVER,
                                     Gtk.PolicyType.AUTOMATIC)
         self.full_scroll.set_propagate_natural_height(False)
+        # A scrollbar, if one is ever needed, gets its own strip. The
+        # desktop's default floating scrollbars sit on top of whatever is
+        # under them, which was the bottom row of buttons.
+        self.full_scroll.set_overlay_scrolling(False)
         self.full_scroll.set_min_content_height(240)
         self.full_scroll.add(self.full_box)
         self.mini_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
@@ -1329,7 +1428,8 @@ class Jukebox(Gtk.Window):
         page.pack_start(Gtk.Separator(), False, False, 2)
 
         # Browse tabs + search
-        tabs = Gtk.Box(spacing=10)
+        tabs = WrapRow(10)
+        tab_group = Gtk.Box(spacing=10)
         self.tab_buttons = {}
         first = None
         for key, text in (('artists', 'Artists'), ('albums', 'Albums'),
@@ -1338,7 +1438,8 @@ class Jukebox(Gtk.Window):
             b.set_mode(False)  # look like a big button, no dot
             first = first or b
             self.tab_buttons[key] = b
-            tabs.pack_start(b, False, False, 0)
+            tab_group.pack_start(b, False, False, 0)
+        tabs.add_item(tab_group)
         if self.mode not in self.tab_buttons:
             self.mode = 'artists'
         self.tab_buttons[self.mode].set_active(True)
@@ -1348,12 +1449,15 @@ class Jukebox(Gtk.Window):
         self.search.set_placeholder_text('Search…')
         self.search.set_hexpand(True)
         self.search.connect('search-changed', lambda *_: self.refresh())
-        tabs.pack_start(self.search, True, True, 8)
+        find_group = Gtk.Box(spacing=10)
+        find_group.set_hexpand(True)
+        find_group.pack_start(self.search, True, True, 0)
         self.play_all_btn = self.text_button('▶  Play all', self.on_play_all)
         self.play_all_btn.get_style_context().add_class('accent')
         self.shuffle_btn = self.text_button('Shuffle', self.on_shuffle)
-        tabs.pack_start(self.play_all_btn, False, False, 0)
-        tabs.pack_start(self.shuffle_btn, False, False, 0)
+        find_group.pack_start(self.play_all_btn, False, False, 0)
+        find_group.pack_start(self.shuffle_btn, False, False, 0)
+        tabs.add_item(find_group)
         page.pack_start(tabs, False, False, 0)
 
         # Two side-by-side panels: artists/albums/genres on the left,
@@ -1417,25 +1521,31 @@ class Jukebox(Gtk.Window):
         self.split.pack2(right, resize=True, shrink=True)
         page.pack_start(self.split, True, True, 0)
 
-        # Settings along the bottom
-        bottom = Gtk.Box(spacing=10)
+        # Settings along the bottom. They wrap onto a second line when
+        # the window is too narrow for one, rather than making the whole
+        # player wider than the screen.
+        bottom = WrapRow(10)
+        text_group = Gtk.Box(spacing=10)
         lbl = Gtk.Label(label='Text:')
         lbl.get_style_context().add_class('dim')
-        bottom.pack_start(lbl, False, False, 0)
-        bottom.pack_start(self.text_button('Smaller', self.on_font_down),
-                          False, False, 0)
-        bottom.pack_start(self.text_button('Bigger', self.on_font_up),
-                          False, False, 0)
+        text_group.pack_start(lbl, False, False, 0)
+        text_group.pack_start(self.text_button('Smaller', self.on_font_down),
+                              False, False, 0)
+        text_group.pack_start(self.text_button('Bigger', self.on_font_up),
+                              False, False, 0)
         self.colour_btn = self.text_button('Colours…', self.on_colours)
-        bottom.pack_start(self.colour_btn, False, False, 10)
         self.fade_btn = self.text_button('', self.on_crossfade)
-        bottom.pack_start(self.fade_btn, False, False, 0)
+        # The status line takes whatever room is left at the end, and
+        # gives way (shortened with …) rather than push buttons around.
         self.status = Gtk.Label(xalign=1)
         self.status.get_style_context().add_class('dim')
         self.status.set_ellipsize(Pango.EllipsizeMode.START)
-        bottom.pack_end(self.text_button('Music folder…', self.on_folder),
-                        False, False, 0)
-        bottom.pack_end(self.status, True, True, 10)
+        self.status.set_width_chars(10)
+        self.status.set_hexpand(True)
+        for w in (text_group, self.colour_btn, self.fade_btn,
+                  self.text_button('Music folder…', self.on_folder),
+                  self.status):
+            bottom.add_item(w)
         page.pack_start(bottom, False, False, 0)
         self.build_colour_popover()
 
@@ -1974,24 +2084,40 @@ class Jukebox(Gtk.Window):
             GLib.idle_add(self.fit_to_screen)
         return False
 
+    def fits_screen(self):
+        """Whether the whole player fits the screen at this text size.
+
+        None if there is nothing to measure yet. The neon rail's border
+        counts too: the player sits inside it.
+        """
+        room_w, room_h = room_for_window(self)
+        edge = 2 * self.frame.margin
+        need_w = self.full_box.get_preferred_width()[0]
+        if not need_w:
+            return None
+        # The rows of buttons wrap when narrow, so how tall the player is
+        # depends on how wide it can be.
+        width = max(need_w, room_w - edge)
+        need_h = self.full_box.get_preferred_height_for_width(width)[0]
+        return need_w + edge <= room_w and need_h + edge <= room_h
+
     def fit_to_screen(self):
         """Shrink the text until the whole player fits this screen.
 
-        Every row above and below the song lists grows with the text
-        size, so the text size is what decides whether the bottom row of
-        buttons can be reached at all. This only ever makes text smaller,
-        and only when it must, so a size that fits is always left alone.
+        Every row grows with the text size, so the text size is what
+        decides whether the bottom row of buttons can be reached at all.
+        This only ever makes text smaller, and only when it must, so a
+        size that fits is always left alone. GTK only re-measures the
+        new size on its next pass, so each step is a fresh call.
         """
+        if self.settings['mini']:
+            return False
+        fits = self.fits_screen()
+        if fits is False and self.settings['font_size'] > MIN_FONT:
+            self.change_font(-2)
+            GLib.timeout_add(60, self.fit_to_screen)
+            return False
         room_w, room_h = room_for_window(self)
-        while self.settings['font_size'] > MIN_FONT:
-            need_h = self.full_box.get_preferred_height()[0]
-            need_w = self.full_box.get_preferred_width()[0]
-            if not need_h:
-                return False  # not on screen yet, nothing to measure
-            if need_h <= room_h and need_w <= room_w:
-                break
-            self.settings['font_size'] -= 2
-            self.apply_style()
         width, height = self.get_size()
         if width > room_w or height > room_h:
             self.resize(min(width, room_w), min(height, room_h))
@@ -2003,7 +2129,19 @@ class Jukebox(Gtk.Window):
         self.apply_style()
 
     def on_font_up(self, *_):
+        if self.settings['font_size'] >= MAX_FONT:
+            return
         self.change_font(2)
+        GLib.timeout_add(60, self.check_bigger)
+
+    def check_bigger(self):
+        # Bigger stops at the biggest text that still fits, so it can
+        # never push the buttons along the bottom off the screen.
+        if self.fits_screen() is False and \
+                self.settings['font_size'] > MIN_FONT:
+            self.change_font(-2)
+            self.set_status('That is the biggest text that fits this screen')
+        return False
 
     def on_font_down(self, *_):
         self.change_font(-2)
