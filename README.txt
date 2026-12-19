@@ -34,7 +34,9 @@ HOW TO USE IT
 - It sizes itself to your screen when it opens, so everything fits and
   the buttons along the bottom are always reachable. On a smaller
   screen the jukebox sign is left out to make room for the songs.
-- "Smaller" / "Bigger" at the bottom change the text size.
+- "Smaller" / "Bigger" at the bottom change the text size. "Bigger"
+  stops at the biggest text that still fits your screen, and the rows
+  of buttons move onto a second line rather than run off the edge.
 - BoomerJuke appears under "Launch Player" when you click the volume
   icon in the panel, and that menu will play, pause and skip for you
   once it is running. The media keys on a keyboard work too. The
